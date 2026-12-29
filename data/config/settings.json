@@ -1,0 +1,13 @@
+{
+  # Threads used for ship AI, counting the game's own. Restart the game after changing this.
+  # 0 = automatic (recommended). xCORE times the options in your first large battle and keeps the best one.
+  # 1 = off.
+  # To choose yourself, go by your number of CPU cores (not threads):
+  #   2 cores: 2    4 cores: 3 or 4    6 cores: 4 to 6    8 or more: 6 to 8
+  "xcoreThreads": 0,
+
+  # Show a short message in battle with the number of threads in use.
+  "xcoreShowStatus": true,
+
+  "plugins": {"xcoreStatus": "xcore.XCoreStatus"}
+}
