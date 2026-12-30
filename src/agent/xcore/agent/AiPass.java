@@ -18,20 +18,12 @@ public final class AiPass {
     static final ReentrantLock LOCK = new ReentrantLock();
     public static void lock() { LOCK.lock(); }
     public static void unlock() { LOCK.unlock(); }
-    /** Copies of the static scratch fields in combat.ai.N. Index order is assigned by the patcher. */
-    static final class Scratch { final Object[] o = new Object[8]; final float[] f = new float[8]; final boolean[] z = new boolean[8]; }
-    static final Scratch INITIAL = new Scratch();
-    static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(() -> {
-        Scratch s = new Scratch();
-        System.arraycopy(INITIAL.f, 0, s.f, 0, 8); System.arraycopy(INITIAL.z, 0, s.z, 0, 8);
-        return s;
-    });
-    public static Object getO(int i) { return SCRATCH.get().o[i]; }
-    public static void setO(Object v, int i) { SCRATCH.get().o[i] = v; }
-    public static float getF(int i) { return SCRATCH.get().f[i]; }
-    public static void setF(float v, int i) { SCRATCH.get().f[i] = v; }
-    public static boolean getZ(int i) { return SCRATCH.get().z[i]; }
-    public static void setZ(boolean v, int i) { SCRATCH.get().z[i] = v; }
+    public static Object getO(int i) { return Local.get().scratch.o[i]; }
+    public static void setO(Object v, int i) { Local.get().scratch.o[i] = v; }
+    public static float getF(int i) { return Local.get().scratch.f[i]; }
+    public static void setF(float v, int i) { Local.get().scratch.f[i] = v; }
+    public static boolean getZ(int i) { return Local.get().scratch.z[i]; }
+    public static void setZ(boolean v, int i) { Local.get().scratch.z[i] = v; }
 
     // ---- settings and status
     static volatile boolean enabled;
@@ -45,7 +37,7 @@ public final class AiPass {
         fixed = threads <= 0 ? 0 : Math.min(threads, processors);
         tuner = new Tuner(processors);
         if (fixed == 1 || processors < 2) { status("off: this computer has one processor"); return; }
-        workers = new Thread[(fixed > 0 ? fixed : tuner.steps[tuner.steps.length - 1]) - 1];
+        workers = new Worker[(fixed > 0 ? fixed : tuner.steps[tuner.steps.length - 1]) - 1];
         ticket = new AtomicIntegerArray(workers.length);
         enabled = true;
         status(fixed > 0 ? "on: " + fixed + " threads (set by you)" : "on: " + tuner.chosen + " threads, measuring in the next large battle");
@@ -53,6 +45,19 @@ public final class AiPass {
 
     /** The mod reads this to tell the player what is going on. */
     static void status(String s) { System.setProperty("xcore.status", s); System.out.println("XCORE " + s); }
+
+    /** The patcher's notes, and how to give the game its own code back. */
+    static Map<String, Object> patches = Map.of();
+    static Runnable undo;
+    /** Game classes are also patched as they load. One that could not be would share data with the others unprotected. */
+    static boolean unpatched() {
+        Object error = patches.get("error");
+        if (error == null) return false;
+        enabled = false;
+        if (undo != null) undo.run();
+        status("off: a game class that loaded later could not be patched (" + error + ")");
+        return true;
+    }
 
     // ---- benchmark aid: change version every frame and time the whole simulation step of each
     static final boolean BENCH = Boolean.getBoolean("xcore.bench");
@@ -90,7 +95,7 @@ public final class AiPass {
     static final Group serial = new Group();
     static final AtomicInteger next = new AtomicInteger(), busy = new AtomicInteger();
     static volatile Throwable failure;
-    static Thread[] workers;
+    static Worker[] workers;
     static AtomicIntegerArray ticket;
     static volatile int pass;
 
@@ -100,7 +105,7 @@ public final class AiPass {
     /** Called where the engine would call ai.advance(dt). */
     public static void ai(AI ai, float dt, Object entity) {
         if (!enabled) { ai.advance(dt); return; }
-        if (count++ == 0) start = System.nanoTime();
+        if (count++ == 0) { start = System.nanoTime(); Local.game(); }
         if (!(entity instanceof ShipAPI ship) || !PARALLEL.contains(ai.getClass().getName())
             || modded(ship.getSystem()) || modded(ship.getPhaseCloak())) { serial.add(ai, dt); return; }
         // Wing members read each other's plans, and so do the parts of a station. Keep each set in its original order.
@@ -124,9 +129,11 @@ public final class AiPass {
         boolean large = groups.size() >= 16;
         int threads = fixed > 0 ? fixed : large ? tuner.threads() : tuner.chosen;
         int helpers = version == 0 ? 0 : Math.min(threads, groups.size()) - 1;
-        Object now = com.fs.starfarer.api.Global.getCombatEngine();
-        if (now != battle) { battle = now; due.clear(); searched.clear(); }
+        CombatEngineAPI now = com.fs.starfarer.api.Global.getCombatEngine();
+        if (now != battle) { forget(); battle = now; }
+        boolean late = unpatched();
         try {
+            if (late) helpers = 0; else Ranges.prepare(now.getShips());
             tasks = groups;
             runAll(helpers);
             for (int i = 0; i < serial.ai.size(); i++) serial.ai.get(i).advance(serial.dt[i]);
@@ -148,6 +155,15 @@ public final class AiPass {
         }
     }
 
+    /** Called when the game ends a battle. Its ships would otherwise stay in memory until the next one. */
+    public static void battleOver() { if (!View.running) forget(); }
+    private static void forget() {
+        battle = null;
+        due.clear(); searched.clear(); Ranges.clear();
+        Local.forgetGame();
+        if (workers != null) for (Worker w : workers) if (w != null) w.local.forget();
+    }
+
     /** Runs every task on this thread and the given number of helpers, and returns when all are finished. */
     static void runAll(int helpers) {
         next.set(0);
@@ -155,11 +171,12 @@ public final class AiPass {
         View.running = true;
         if (helpers > 0) {
             busy.set(helpers);
-            for (int i = 0; i < helpers; i++) { ticket.set(i, pass); if (workers[i] == null) startWorker(i); else LockSupport.unpark(workers[i]); }
+            for (int i = 0; i < helpers; i++) { ticket.set(i, pass); if (!wake(i)) busy.decrementAndGet(); }
         }
-        work();
-        while (helpers > 0 && busy.get() > 0) Thread.onSpinWait();
-        View.running = false;
+        try { work(); } finally {
+            while (helpers > 0 && busy.get() > 0) Thread.onSpinWait();
+            View.running = false;
+        }
         if (failure != null) problem();
     }
 
@@ -213,25 +230,48 @@ public final class AiPass {
 
     static volatile ArrayList<Task> tasks;
     static void work() {
-        SCRATCH.get().o[0] = null; // the cached ship list is only valid for one pass
+        Object[] cached = Local.get().scratch.o;
+        cached[0] = null; // the cached ship list is only valid for one pass
         ArrayList<Task> todo = tasks;
         for (int i; (i = next.getAndIncrement()) < todo.size(); ) todo.get(i).run();
-        SCRATCH.get().o[0] = null;
+        cached[0] = null;
     }
 
-    static void startWorker(int index) {
-        Thread t = new Thread(null, () -> {
+    /** False if there is no such thread and none can be started, for example without memory. The others then do its work. */
+    static boolean wake(int index) {
+        Worker w = workers[index];
+        if (w != null && w.isAlive()) { LockSupport.unpark(w); return true; }
+        try {
+            w = new Worker(index);
+            w.start();
+            workers[index] = w;
+            return true;
+        } catch (Throwable t) {
+            workers[index] = null;
+            if (!missing) { missing = true; System.err.println("XCORE could not start a thread and goes on with fewer: " + t); }
+            return false;
+        }
+    }
+    static boolean missing;
+
+    static final class Worker extends Thread {
+        final Local local = new Local();
+        private final int index;
+        Worker(int index) {
+            super(null, null, "xCORE-" + (index + 1), 4 << 20);
+            this.index = index;
+            setDaemon(true);
+            setContextClassLoader(Thread.currentThread().getContextClassLoader());
+        }
+        @Override public void run() {
             int seen = 0;
             while (true) {
                 int now;
                 while ((now = ticket.get(index)) == seen) LockSupport.park();
                 seen = now;
-                try { work(); } finally { busy.decrementAndGet(); }
+                // Must never end without counting down, or the game would wait for it forever.
+                try { work(); } catch (Throwable t) { failed(t); } finally { busy.decrementAndGet(); }
             }
-        }, "xCORE-" + (index + 1), 4 << 20);
-        t.setDaemon(true);
-        t.setContextClassLoader(Thread.currentThread().getContextClassLoader());
-        workers[index] = t;
-        t.start();
+        }
     }
 }

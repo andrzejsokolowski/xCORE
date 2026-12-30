@@ -32,7 +32,7 @@ if ($Test -or $Package) {
     $tests = Get-ChildItem "$PSScriptRoot\tests" -Recurse -Filter *.java
     & "$Jdk\bin\javac.exe" --release 17 -proc:none -encoding UTF-8 -classpath "$agent;$core" -d "$work\tests" $tests.FullName
     if ($LASTEXITCODE) { throw 'Test compilation failed' }
-    foreach ($testName in 'TunerTest','NearbySetTest','PatchTest') {
+    foreach ($testName in 'TunerTest','NearbySetTest','PatchTest','SharedDataTest') {
         # The game's obfuscated classes only load without bytecode verification, which is how the game starts too.
         & "$Jdk\bin\java.exe" -ea '-XX:+UnlockDiagnosticVMOptions' '-XX:-BytecodeVerificationLocal' '-XX:-BytecodeVerificationRemote' '-Djava.awt.headless=true' "-Djava.library.path=$Game\starsector-core\native\windows" -classpath "$work\tests;$agent;$core" "xcore.agent.$testName" $agent
         if ($LASTEXITCODE) { throw "$testName failed" }

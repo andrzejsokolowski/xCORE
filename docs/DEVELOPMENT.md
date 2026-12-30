@@ -18,10 +18,10 @@ The first command builds the jars and runs the tests. The second also writes the
 | Part | Job |
 | --- | --- |
 | `src/plugin` | The mod itself. Loads the agent into the running game and shows the status message. |
-| `src/agent` | Runs the AI on several threads. `AiPass` splits the work, `Tuner` picks the thread count, `View` keeps what an AI sees of other ships consistent during its turn, `NearbySet` speeds up lookups. |
+| `src/agent` | Runs the AI on several threads. `AiPass` splits the work, `Tuner` picks the thread count, `View` keeps what an AI sees of other ships consistent during its turn, `NearbySet` speeds up lookups, `Ranges` asks weapon range listeners once per frame, `Local` holds what each thread keeps for itself. |
 | `src/patcher` | Changes the game's classes in memory. Runs in its own class loader together with ASM. |
 
-The game has already loaded its classes by then, so Java only allows changes inside method bodies. The patcher checks every patch before it applies any, and applies all or none. The class names it looks for are obfuscated and change between game versions.
+The game has already loaded its classes by then, so Java only allows changes inside method bodies. The patcher checks every patch before it applies any, and applies all or none. If a class that loads later cannot be patched, xCORE takes its patches back out and says so. The class names it looks for are obfuscated and change between game versions.
 
 Ships are handed out one at a time, but a fighter wing or the parts of a station stay together and in order. AI from other mods, and ships with a ship system or phase cloak from a mod, run on the main thread afterwards.
 
