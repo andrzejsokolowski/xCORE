@@ -16,4 +16,4 @@ the other words as they are; a check on GitHub looks for them.
 
 ## Signed
 
-- None yet.
+- Oddisz (GitHub account andrzejsokolowski), 30 December 2026: I have read version 1 of the contributor agreement and agree to it.
